@@ -17,7 +17,8 @@
 
 1. 浏览器装 Tampermonkey（油猴）。
 2. 安装脚本，二选一：
-   - 打开 `ai-panel.user.js` 的原始链接，Tampermonkey 会自动接管并弹出安装页；
+   - 直接打开这个链接，Tampermonkey 会自动弹出安装页：
+     <https://raw.githubusercontent.com/smynbnb/chaoxing-ai-panel/main/ai-panel.user.js>
    - 或者新建脚本，把文件内容整段粘贴进去，`Ctrl+S` 保存。
 3. 打开作业页，左上角出现「DSH 做题助手」面板。
 
