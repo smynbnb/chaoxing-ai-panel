@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.15
+// @version      0.3.16
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -250,21 +250,148 @@
   }
 
   /* ================= 提取 / 应用 ================= */
+  const MAX_IMAGES = 12;
+
   async function collect() {
     await revealBlanks();
     const gs = groups();
     const slots = blankSlots();
-    const questions = gs.map((g, i) => ({
-      i: i + 1,
-      type: g.kind,
-      stem: stemOf(g),
-      options: g.items.map((r, j) => ({ letter: LETTERS[j] || '', text: optText(r) })),
-    }));
-    slots.forEach((s, k) => {
-      questions.push({ i: gs.length + k + 1, k: k + 1, type: 'blank', stem: stemOfBox(s.box) });
+    const boxes = Array.from(document.querySelectorAll('.questionLi, .mark_item, .TiMu'));
+
+    const boxOf = (el) => {
+      for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i].contains(el)) return boxes[i];
+      }
+      return (el.closest && el.closest('.questionLi')) || (el.parentElement && el.parentElement.parentElement);
+    };
+
+    const images = [];
+    const imgsOf = (host) => {
+      if (!host) return [];
+      const out = [];
+      Array.from(host.querySelectorAll('img')).forEach((im) => {
+        if (images.length >= MAX_IMAGES) return;
+        const r = im.getBoundingClientRect();
+        if (r.width < 40 || r.height < 30) return;   // 跳过图标
+        const src = im.currentSrc || im.src || '';
+        if (!src) return;
+        images.push({ src });
+        out.push(images.length);
+      });
+      return out;
+    };
+
+    const questions = [];
+    const usedBoxes = new Set();
+
+    gs.forEach((g, i) => {
+      const host = boxOf(g.items[0]);
+      if (host) usedBoxes.add(host);
+      questions.push({
+        i: i + 1,
+        type: g.kind,
+        stem: stemOf(g),
+        options: g.items.map((r, j) => ({ letter: LETTERS[j] || '', text: optText(r) })),
+        imgs: imgsOf(host),
+      });
     });
-    return { groups: gs.length, blanks: slots.length, questions };
+
+    slots.forEach((s, k) => {
+      if (s.box) usedBoxes.add(s.box);
+      questions.push({
+        i: gs.length + k + 1,
+        k: k + 1,
+        type: 'blank',
+        stem: stemOfBox(s.box),
+        imgs: imgsOf(s.box),
+      });
+    });
+
+    // 上传类题目：既没有选项也没有填空，以前会整个漏掉
+    boxes.forEach((b) => {
+      if (usedBoxes.has(b)) return;
+      const txt = b.innerText || '';
+      const hasFile = !!b.querySelector('input[type=file]');
+      if (!hasFile && !/点击上传|上传图片|上传文件|上传附件/.test(txt)) return;
+      questions.push({
+        i: questions.length + 1,
+        type: 'file',
+        stem: stemOfBox(b),
+        imgs: imgsOf(b),
+      });
+    });
+
+    return { groups: gs.length, blanks: slots.length, questions, images };
   }
+
+  // 用油猴的特权请求抓图，绕过跨域；再缩放到小尺寸，省 token
+  function fetchImageDataUrl(src) {
+    return new Promise((resolve) => {
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET',
+          url: src,
+          responseType: 'arraybuffer',
+          timeout: 20000,
+          onload: (r) => {
+            if (r.status < 200 || r.status >= 300 || !r.response) { resolve(null); return; }
+            try {
+              const blob = new Blob([r.response]);
+              const fr = new FileReader();
+              fr.onload = () => resolve(String(fr.result));
+              fr.onerror = () => resolve(null);
+              fr.readAsDataURL(blob);
+            } catch (e) { resolve(null); }
+          },
+          onerror: () => resolve(null),
+          ontimeout: () => resolve(null),
+        });
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  function shrinkImage(dataUrl, maxSide) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const cv = document.createElement('canvas');
+          cv.width = w;
+          cv.height = h;
+          cv.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(cv.toDataURL('image/jpeg', 0.8));
+        } catch (e) { resolve(dataUrl); }
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  }
+
+  async function buildUserContent(instruction, questions, images, onProgress) {
+    const head = '指令：' + instruction + '\n\n题目数据：\n' + JSON.stringify(questions);
+    if (!images.length) return head;
+    const parts = [{ type: 'text', text: head + '\n\n下面按编号附上题目里的图片，题目对象的 imgs 字段就是这些编号。' }];
+    for (let k = 0; k < images.length; k++) {
+      if (onProgress) onProgress(k + 1, images.length);
+      const raw = await fetchImageDataUrl(images[k].src);
+      if (!raw) {
+        parts.push({ type: 'text', text: '【图片' + (k + 1) + '：取不到】' });
+        continue;
+      }
+      const small = await shrinkImage(raw, 900);
+      if (!small) {
+        parts.push({ type: 'text', text: '【图片' + (k + 1) + '：转换失败】' });
+        continue;
+      }
+      parts.push({ type: 'text', text: '【图片' + (k + 1) + '】' });
+      parts.push({ type: 'image_url', image_url: { url: small } });
+    }
+    return parts;
+  }
+
 
   function apply(answers) {
     const gs = groups();
@@ -367,9 +494,11 @@
     '4. 拿不准的题也要给出答案，但要在 reply 里点明是哪几题不确定。',
     '5. 题号 i 必须与输入 JSON 里的 i 一一对应，不要自己重编号。',
     '6. 题干里标注〔公式/图〕的部分是从图片或数学公式还原的，可能不完整；遇到这种情况请结合上下文判断。',
+    '7. 题目对象里的 imgs 是该题附带图片的编号，图片会按编号附在消息末尾。凡是关键信息在图片里、而你看不清或不确定的题，必须在 reply 里点名说明是哪几题不确定，不要硬猜。',
+    '8. type 为 file 的题目需要用户自己上传文件或图片，脚本不会自动提交；这类题直接跳过，不要返回答案。',
   ].join('\n');
 
-  function callModel(instruction, questions, onDelta) {
+  function callModel(userContent, onDelta) {
     const c = cfg();
     if (!c.key) return Promise.reject(new Error('还没填 API key'));
     const body = {
@@ -379,7 +508,7 @@
       stream_options: { include_usage: true },
       messages: [
         { role: 'system', content: SYSTEM },
-        { role: 'user', content: '指令：' + instruction + '\n\n题目数据：\n' + JSON.stringify(questions) },
+        { role: 'user', content: userContent },
       ],
     };
     if (c.think === 'off') {
@@ -502,7 +631,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.15</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.16</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -773,12 +902,32 @@
     try {
       status.textContent = '读取页面…';
       const r = await collect();
-      sys('读到 ' + r.groups + ' 组选择 / ' + r.blanks + ' 个填空');
+      const nFile = r.questions.filter((q) => q.type === 'file').length;
+      sys('读到 ' + r.groups + ' 组选择 / ' + r.blanks + ' 个填空' + (nFile ? ' / ' + nFile + ' 题需上传（跳过）' : ''));
+
+      let userContent;
+      if (r.images.length && /pro/i.test(c.model)) {
+        sys('注意：' + c.model + ' 不支持图片输入，本次带图可能直接报错，建议换 deepseek-flash。', '#ffb454');
+      }
+      if (r.images.length) {
+        status.textContent = '抓取图片 0/' + r.images.length;
+        tickStart();
+        tickSet('抓图', '0/' + r.images.length);
+        sys('题目里含 ' + r.images.length + ' 张图片，正在抓取（会额外消耗 token）');
+        userContent = await buildUserContent(instruction, r.questions, r.images, (k, n) => {
+          status.textContent = '抓取图片 ' + k + '/' + n;
+          tickSet('抓图', k + '/' + n);
+        });
+        tickStop();
+      } else {
+        userContent = await buildUserContent(instruction, r.questions, [], null);
+      }
+
       status.textContent = c.think === 'off' ? '请求中…' : '思考中…';
       sys('已发送 · ' + c.model + ' · 思考 ' + c.think);
 
       tickStart();
-      const res = await callModel(instruction, r.questions, (d) => {
+      const res = await callModel(userContent, (d) => {
         if (d.reasoning) {
           ensureThink().push(d.reasoning);
           status.textContent = '思考中… ' + num(tb.text.length) + ' 字';
@@ -840,7 +989,14 @@
         + ' · ' + (ci.peak ? '高峰价' : '空闲价')
         + ' · 累计 ' + yuan(spent) + '/' + cnt + ' 次', '#9fb4d8');
 
-      const answers = Array.isArray(obj.answers) ? obj.answers : [];
+      const typeByI = new Map(r.questions.map((q) => [q.i, q.type]));
+      const answers = (Array.isArray(obj.answers) ? obj.answers : []).filter((a) => {
+        if (typeByI.get(Number(a.i)) === 'file') {
+          sys('第' + a.i + '题需要上传文件，已跳过。', '#ffb454');
+          return false;
+        }
+        return true;
+      });
       if (!answers.length) { status.textContent = '仅问答，未填答案'; return; }
       const rs = apply(answers);
       const okN = rs.filter((x) => x.ok).length;
@@ -869,7 +1025,7 @@
   ask.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendBtn.click(); });
   doAll.onclick = () => {
     const t = '请完成这套作业的全部题目，选择题按 A/B/C/D 作答，填空题给出需要填的词。';
-    bubble('me', t);
+    sys('一键做完这套题');
     run(t);
   };
 
