@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.6
+// @version      0.3.7
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -460,6 +460,8 @@
     return JSON.parse(s);
   }
 
+  function mount() {
+
   /* ================= 界面 ================= */
   const old = document.getElementById(PANEL_ID);
   if (old) old.remove();
@@ -475,7 +477,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.6</span></span>'
+  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.7</span></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:14px">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
     + '<span id="dsh-min" class="dsh-ctl" title="折叠">▾</span>'
@@ -825,4 +827,24 @@
   document.documentElement.appendChild(panel);
   refreshStatus();
   sys('已加载。读页面在本机完成，只有题目内容会发给模型。');
+  }
+
+  // 只在真正的答题页挂面板：课程首页、作业列表页没有题目控件，不再弹
+  function hasQuestions() {
+    if (/\/work\/dowork|dowork\?/i.test(location.href)) return true;
+    const n = document.querySelectorAll('input[type=radio],input[type=checkbox],[role=radio],[role=checkbox]').length;
+    return n >= 2;
+  }
+
+  (async () => {
+    for (let i = 0; i < 10; i++) {
+      if (hasQuestions()) break;
+      await sleep(500);
+    }
+    if (!hasQuestions()) {
+      console.log('[dsh-ai] 当前不是答题页，不挂面板');
+      return;
+    }
+    mount();
+  })();
 })();
