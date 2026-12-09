@@ -1,0 +1,10 @@
+# 运行时数据，含个人作业内容与课程链接参数，不要提交
+hw.json
+cmd.json
+result.json
+
+# 依赖与本地环境
+node_modules/
+*.local.*
+.DS_Store
+Thumbs.db
