@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.13
+// @version      0.3.15
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -130,14 +130,22 @@
   }
 
   function clickOption(r) {
+    // 关键保护：已经选中的选项不要再点。
+    // 部分站点（含超星）点第二下会取消选择，会把用户已填的答案点掉。
+    if (isOn(r)) return true;
     try { r.click(); } catch (e) {}
-    if (!isOn(r)) { try { wrapOf(r).click(); } catch (e) {} }
-    if (!isOn(r)) {
+    if (isOn(r)) return true;
+    try { wrapOf(r).click(); } catch (e) {}
+    if (isOn(r)) return true;
+    try {
       const w = wrapOf(r);
       ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach((t) => {
         try { w.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
       });
-    }
+    } catch (e) {}
+    if (isOn(r)) return true;
+    // 最后补一次：应对"点一下切换"的控件，避免停在被取消的状态
+    try { r.click(); } catch (e) {}
     return isOn(r);
   }
 
@@ -274,8 +282,21 @@
         for (const p of picks) {
           const hit = resolveOption(g, p);
           if (!hit) { ok = false; notes.push('未找到:' + p); continue; }
-          if (!clickOption(hit.r)) ok = false;
-          notes.push(hit.how);
+          // 已经是这个答案就跳过，避免"点第二下取消选择"把用户已填的点掉
+          if (isOn(hit.r)) { notes.push('已是该项'); continue; }
+          const prev = g.items.find((x) => isOn(x)) || null;
+          const done = clickOption(hit.r);
+          if (done) {
+            notes.push(hit.how);
+            continue;
+          }
+          ok = false;
+          // 点击没生效，且整组变成了"都没选"：把原答案点回去，别把用户答案清空
+          if (prev && !g.items.some((x) => isOn(x)) && clickOption(prev)) {
+            notes.push('点击未生效，已恢复原答案');
+          } else {
+            notes.push('点击未生效');
+          }
         }
         out.push({ i: n, ok, msg: notes.join('/') });
       } else if (a.text != null) {
@@ -481,7 +502,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.13</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.15</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
