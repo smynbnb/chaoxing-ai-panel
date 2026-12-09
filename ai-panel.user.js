@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.8
+// @version      0.3.9
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -477,7 +477,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.8</span></span>'
+  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.9</span></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:14px">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
     + '<span id="dsh-min" class="dsh-ctl" title="折叠">▾</span>'
@@ -830,33 +830,37 @@
   }
 
   // 只在真正的答题页挂面板。
-  // 课程页、作业列表页、章节/考试同级标签也可能有零星复选框，所以要看"像不像一套题"。
+  // 判据顺序：先排除列表/课程页，再看"有没有一道题的痕迹"（一题也算）。
   function hasQuestions() {
     const u = location.href;
-    // 明确排除：作业列表、课程主页
-    if (/\/work\/list|mycourse\/studentcourse|course\/studentcourse/i.test(u)) return false;
-    // 最强信号：超星的题目容器
-    if (document.querySelectorAll('.questionLi, .mark_item, .TiMu').length >= 1) return true;
-    // 次强信号：至少 4 个选项组、每组 >=3 个选项
-    const groups = new Map();
-    Array.from(document.querySelectorAll('input[type=radio],input[type=checkbox]')).forEach((r) => {
-      const k = r.name || r.closest('ul,ol,fieldset') || r.parentElement;
-      groups.set(k, (groups.get(k) || 0) + 1);
-    });
-    let real = 0;
-    groups.forEach((n) => { if (n >= 3) real += 1; });
-    if (real >= 4) return true;
-    // 兜底：URL 是作答页且至少有一组像样的选项
-    return /\/work\/dowork/i.test(u) && real >= 1;
-  }
+    if (/\/work\/list|studentcourse/i.test(u)) return false;
 
+    // 1) 题目容器（超星的做法，一题也会有）
+    if (document.querySelectorAll('.questionLi, .mark_item, .TiMu').length >= 1) return true;
+
+    const txt = (document.body && document.body.innerText) || '';
+
+    // 2) 题干编号 + 题型，例如 "1. (单选题)" "2.（填空题）"，有一处就算
+    if (/\d+\s*[.、]\s*[（(]\s*(单选题|多选题|判断题|填空题|简答题|论述题|名词解释|计算题|分析题)/.test(txt)) return true;
+
+    // 3) 填空占位符
+    if (/第\s*1\s*空/.test(txt)) return true;
+
+    // 4) 有选项控件 + 有提交按钮
+    const radios = document.querySelectorAll('input[type=radio],input[type=checkbox],[role=radio],[role=checkbox]').length;
+    if (radios >= 1 && /提交|暂时保存|保存答案/.test(txt)) return true;
+
+    return false;
+  }
   (async () => {
-    for (let i = 0; i < 10; i++) {
+    // 应急出口：地址后加 #dsh 可强制显示面板
+    const forced = /#dsh/i.test(location.href);
+    for (let i = 0; i < 10 && !forced; i++) {
       if (hasQuestions()) break;
       await sleep(500);
     }
-    if (!hasQuestions()) {
-      console.log('[dsh-ai] 当前不是答题页，不挂面板');
+    if (!forced && !hasQuestions()) {
+      console.log('[dsh-ai] 当前不是答题页，不挂面板。若确定是答题页，在地址后加 #dsh 可强制显示。');
       return;
     }
     mount();
