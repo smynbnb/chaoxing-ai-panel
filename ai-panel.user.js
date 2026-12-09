@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.10
+// @version      0.3.11
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -477,7 +477,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.10</span></span>'
+  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.11</span></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:14px">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
     + '<span id="dsh-min" class="dsh-ctl" title="折叠">▾</span>'
@@ -843,34 +843,17 @@
       if (!t || t.length > 8) continue;
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height || r.width > 300) continue;
-      if (/^提交(作业|试卷|答案)?$/.test(t) || t === '交卷' || /^Submit$/i.test(t)) return true;
+      if (/^提交(作业|试卷)?$/.test(t) || t === '交卷' || /^Submit$/i.test(t)) return true;
     }
     return false;
   }
 
   function hasQuestions() {
+    // 唯一判据：页面上真的有一个"提交"按钮。
+    // 课程页、作业列表、章节、考试列表、错题集都没有；各类作答页都有。
     const u = location.href;
     if (/\/work\/list|studentcourse/i.test(u)) return false;
-
-    // 0) 最直接：有提交按钮，基本就是在作答
-    if (hasSubmitBar()) return true;
-
-    // 1) 题目容器（超星的做法，一题也会有）
-    if (document.querySelectorAll('.questionLi, .mark_item, .TiMu').length >= 1) return true;
-
-    const txt = (document.body && document.body.innerText) || '';
-
-    // 2) 题干编号 + 题型，例如 "1. (单选题)" "2.（填空题）"，有一处就算
-    if (/\d+\s*[.、]\s*[（(]\s*(单选题|多选题|判断题|填空题|简答题|论述题|名词解释|计算题|分析题)/.test(txt)) return true;
-
-    // 3) 填空占位符
-    if (/第\s*1\s*空/.test(txt)) return true;
-
-    // 4) 有选项控件 + 有提交按钮
-    const radios = document.querySelectorAll('input[type=radio],input[type=checkbox],[role=radio],[role=checkbox]').length;
-    if (radios >= 1 && /提交|暂时保存|保存答案/.test(txt)) return true;
-
-    return false;
+    return hasSubmitBar();
   }
   (async () => {
     // 应急出口：地址后加 #dsh 可强制显示面板
