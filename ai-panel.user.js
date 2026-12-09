@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.17
+// @version      0.3.18
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -189,15 +189,16 @@
     return '';
   }
 
+  const EDITOR_SEL = '.edui-editor, [contenteditable]:not([contenteditable="false"]), textarea, input[type=text]';
+
   function blankSlots() {
     const re = /^第\s*\d+\s*空$/;
     const marks = Array.from(document.querySelectorAll('span,div,p,label,em,i,b'))
       .filter((el) => el.children.length === 0 && re.test(raw(el)));
     const seen = new Set();
     const out = [];
-    for (const m of marks) {
-      const host = m.closest('.questionLi') || m.closest('li') || m.parentElement;
-      if (!host || seen.has(host)) continue;
+    const push = (host) => {
+      if (!host || seen.has(host)) return;
       seen.add(host);
       out.push({
         box: host,
@@ -205,7 +206,20 @@
         ed: host.querySelector('[contenteditable]:not([contenteditable="false"]), textarea, input[type=text]'),
         edui: editorOf(host),
       });
+    };
+
+    for (const m of marks) {
+      push(m.closest('.questionLi') || m.closest('li') || m.parentElement);
     }
+
+    // 没有"第N空"标记、但答题区是富文本编辑器的，本质仍是填空题
+    Array.from(document.querySelectorAll('.questionLi, .mark_item, .TiMu')).forEach((b) => {
+      if (seen.has(b)) return;
+      if (b.querySelector('input[type=radio], input[type=checkbox]')) return;
+      if (b.querySelector('input[type=file]') && !b.querySelector(EDITOR_SEL)) return;
+      if (b.querySelector(EDITOR_SEL)) push(b);
+    });
+
     return out;
   }
 
@@ -250,7 +264,8 @@
   }
 
   /* ================= 提取 / 应用 ================= */
-  const MAX_IMAGES = 12;
+  const MAX_IMAGES = 600;            // 官方单请求上限
+  const MAX_IMAGE_BYTES = 24 * 1024 * 1024;   // 请求体 48MiB，留一半余量
 
   // 只排除明显的界面图标；不做尺寸猜测，老师常把符号截成很小的图
   function imgUsable(im) {
@@ -351,9 +366,8 @@
     // 上传类题目：既没有选项也没有填空，以前会整个漏掉
     boxes.forEach((b) => {
       if (usedBoxes.has(b)) return;
-      const txt = b.innerText || '';
-      const hasFile = !!b.querySelector('input[type=file]');
-      if (!hasFile && !/点击上传|上传图片|上传文件|上传附件/.test(txt)) return;
+      if (!b.querySelector('input[type=file]')) return;
+      if (b.querySelector(EDITOR_SEL)) return;
       const before = reg.list.length;
       const stem = serializeWithImages(b, reg, null);
       const imgs = [];
@@ -413,6 +427,7 @@
     const head = '指令：' + instruction + '\n\n题目数据：\n' + JSON.stringify(questions);
     if (!images.length) return head;
     const parts = [{ type: 'text', text: head + '\n\n下面按编号附上题目里的图片，题目对象的 imgs 字段就是这些编号。' }];
+    let bytes = 0;
     for (let k = 0; k < images.length; k++) {
       if (onProgress) onProgress(k + 1, images.length);
       const raw = await fetchImageDataUrl(images[k].src);
@@ -425,6 +440,11 @@
         parts.push({ type: 'text', text: '【图片' + (k + 1) + '：转换失败】' });
         continue;
       }
+      if (bytes + small.length > MAX_IMAGE_BYTES) {
+        parts.push({ type: 'text', text: '【图片' + (k + 1) + '：超出单次请求体积上限，未发送】' });
+        continue;
+      }
+      bytes += small.length;
       parts.push({ type: 'text', text: '【图片' + (k + 1) + '】' });
       parts.push({ type: 'image_url', image_url: { url: small } });
     }
@@ -534,7 +554,7 @@
     '5. 题号 i 必须与输入 JSON 里的 i 一一对应，不要自己重编号。',
     '6. 题干里标注〔公式/图〕的部分是从图片或数学公式还原的，可能不完整；遇到这种情况请结合上下文判断。',
     '7. 题目对象里的 imgs 是该题附带图片的编号，图片会按编号附在消息末尾。凡是关键信息在图片里、而你看不清或不确定的题，必须在 reply 里点名说明是哪几题不确定，不要硬猜。',
-    '8. type 为 file 的题目需要用户自己上传文件或图片，脚本不会自动提交；这类题直接跳过，不要返回答案。',
+    '8. type 为 file 的题目需要用户上传文件或图片，脚本无法代替上传。如果题目其实可以用文字作答，请照常给出 text 答案；确实必须上传的，在 reply 里说明并把该题留空。',
   ].join('\n');
 
   function callModel(userContent, onDelta) {
@@ -670,7 +690,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.17</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.18</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
