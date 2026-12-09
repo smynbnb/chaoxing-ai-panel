@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.11
+// @version      0.3.13
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -30,6 +30,7 @@
   const K_SPENT = 'dsh_ai_spent';
   const K_COUNT = 'dsh_ai_count';
   const K_POS = 'dsh_ai_pos';
+  const K_MAXTOK = 'dsh_ai_maxtok';
 
   // 官方价格（元 / 百万 tokens）：[空闲时段, 高峰时段]
   // 高峰＝北京时间周一至周五 9:00-12:00、14:00-18:00，其余为空闲（半价）
@@ -330,6 +331,7 @@
     model: GM_getValue(K_MODEL, 'deepseek-flash') || 'deepseek-flash',
     key: GM_getValue(K_KEY, '') || '',
     think: GM_getValue(K_THINK, 'high') || 'high',
+    maxtok: Number(GM_getValue(K_MAXTOK, 64000)) || 64000,
   });
 
   const SYSTEM = [
@@ -351,7 +353,7 @@
     if (!c.key) return Promise.reject(new Error('还没填 API key'));
     const body = {
       model: c.model,
-      max_tokens: 8000,
+      max_tokens: c.maxtok,
       stream: true,
       stream_options: { include_usage: true },
       messages: [
@@ -373,6 +375,7 @@
     let content = '';
     let reasoning = '';
     let usage = {};
+    let finishReason = '';
 
     const eat = (chunk) => {
       pend += chunk;
@@ -388,6 +391,7 @@
         if (j.usage) usage = j.usage;
         const ch = j.choices && j.choices[0];
         if (!ch) continue;
+        if (ch.finish_reason) finishReason = ch.finish_reason;
         const d = ch.delta || ch.message || {};
         if (d.reasoning_content) {
           reasoning += d.reasoning_content;
@@ -412,7 +416,7 @@
       }
     };
 
-    const pack = () => ({ content, reasoning, usage, ms: Date.now() - started, model: c.model });
+    const pack = () => ({ content, reasoning, usage, finishReason, ms: Date.now() - started, model: c.model });
 
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
@@ -437,7 +441,7 @@
             try {
               const j = JSON.parse(r.responseText);
               const m = (j.choices && j.choices[0] && j.choices[0].message) || {};
-              resolve({ content: m.content || '', reasoning: m.reasoning_content || '', usage: j.usage || {}, ms: Date.now() - started, model: j.model || c.model });
+              resolve({ content: m.content || '', reasoning: m.reasoning_content || '', usage: j.usage || {}, finishReason: (j.choices && j.choices[0] && j.choices[0].finish_reason) || '', ms: Date.now() - started, model: j.model || c.model });
             } catch (e) {
               reject(new Error('返回内容为空'));
             }
@@ -477,8 +481,9 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.11</span></span>'
-    + '<span style="display:flex;gap:4px;align-items:center;margin-left:14px">'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.13</span></span>'
+    + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
+    + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
     + '<span id="dsh-min" class="dsh-ctl" title="折叠">▾</span>'
     + '<span id="dsh-x" class="dsh-ctl" title="关闭">✕</span></span>';
@@ -487,6 +492,46 @@
     b.onmouseenter = () => { b.style.background = 'rgba(255,255,255,.13)'; b.style.opacity = '1'; };
     b.onmouseleave = () => { b.style.background = 'transparent'; b.style.opacity = '.8'; };
   });
+
+  // 头部单行进度：折叠时也能看到"正在动"，避免看起来卡死
+  const tickEl = head.querySelector('#dsh-tick');
+  let tickOn = false;
+  let tickTimer = null;
+  let tickLabel = '';
+  let tickTail = '';
+  let tickAt = 0;
+  let tickPhase = false;
+
+  function paintTick() {
+    if (!tickOn) return;
+    tickPhase = !tickPhase;
+    const sec = Math.floor((Date.now() - tickAt) / 1000);
+    tickEl.textContent = tickLabel + ' ' + sec + 's' + (tickTail ? ' · ' + tickTail : '') + (tickPhase ? '▍' : ' ');
+  }
+
+  function tickStart() {
+    tickOn = true;
+    tickLabel = '请求中';
+    tickTail = '';
+    tickAt = Date.now();
+    tickEl.style.display = 'block';
+    if (tickTimer) clearInterval(tickTimer);
+    tickTimer = setInterval(paintTick, 400);
+    paintTick();
+  }
+
+  function tickSet(label, tail) {
+    tickLabel = label;
+    if (tail != null) tickTail = String(tail).replace(/\s+/g, ' ').slice(-30);
+    paintTick();
+  }
+
+  function tickStop() {
+    tickOn = false;
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    tickEl.style.display = 'none';
+    tickEl.textContent = '';
+  }
 
   const cfgBox = document.createElement('div');
   cfgBox.style.cssText = 'display:none;padding:10px 12px;background:#141a26;border-bottom:1px solid #2b3648';
@@ -532,6 +577,9 @@
     selThink.appendChild(o);
   });
 
+  const inMax = mkInput('输出上限 max_tokens（默认 64000）', String(cfg().maxtok), false);
+  inMax.inputMode = 'numeric';
+
   const saveBtn = document.createElement('button');
   saveBtn.textContent = '保存';
   saveBtn.style.cssText = 'width:100%;margin-top:10px;padding:6px 0;border:0;border-radius:5px;background:#3b6ea5;color:#fff;cursor:pointer;font-size:12.5px';
@@ -541,7 +589,8 @@
   hint.textContent = 'off 不思考（最快最便宜），low / high / max 依次更强更贵。';
 
   cfgBox.append(fieldLabel('API 地址'), inBase, fieldLabel('模型'), selModel,
-    fieldLabel('思考强度'), selThink, fieldLabel('API key'), inKey, saveBtn, hint);
+    fieldLabel('思考强度'), selThink, fieldLabel('输出上限 max_tokens'), inMax,
+    fieldLabel('API key'), inKey, saveBtn, hint);
 
   const row = document.createElement('div');
   row.style.cssText = 'padding:10px 12px;display:flex;gap:8px';
@@ -623,6 +672,23 @@
     };
   }
 
+  // 醒目告警块：比一行小字显眼，用于需要用户处理的情况
+  function warn(title, lines) {
+    const box = document.createElement('div');
+    box.style.cssText = 'margin:6px 0;padding:8px 10px;border:1px solid #7a3b3b;border-radius:8px;background:#2a1a1a;color:#ffc0c0;font-size:12px;line-height:1.65';
+    const h = document.createElement('div');
+    h.textContent = '⚠ ' + title;
+    h.style.cssText = 'font-weight:600;margin-bottom:4px;color:#ff9a9a';
+    box.appendChild(h);
+    lines.forEach((t) => {
+      const d = document.createElement('div');
+      d.textContent = t;
+      box.appendChild(d);
+    });
+    msgs.appendChild(box);
+    msgs.scrollTop = msgs.scrollHeight;
+  }
+
   function refreshStatus() {
     const c = cfg();
     const spent = Number(GM_getValue(K_SPENT, 0)) || 0;
@@ -645,6 +711,7 @@
     GM_setValue(K_BASE, inBase.value.trim() || 'https://api.deepseek.com');
     GM_setValue(K_MODEL, selModel.value || 'deepseek-flash');
     GM_setValue(K_THINK, selThink.value);
+    GM_setValue(K_MAXTOK, Math.max(1000, Number(inMax.value) || 64000));
     GM_setValue(K_KEY, inKey.value.trim());
     refreshStatus();
     sys('设置已保存', '#7fd18b');
@@ -689,25 +756,51 @@
       status.textContent = c.think === 'off' ? '请求中…' : '思考中…';
       sys('已发送 · ' + c.model + ' · 思考 ' + c.think);
 
+      tickStart();
       const res = await callModel(instruction, r.questions, (d) => {
         if (d.reasoning) {
           ensureThink().push(d.reasoning);
           status.textContent = '思考中… ' + num(tb.text.length) + ' 字';
+          tickSet('思考中', tb.text);
         }
         if (d.content) {
           ensureLive().set(d.contentAll);
           status.textContent = '生成中… ' + num(d.content.length) + ' 字';
+          tickSet('生成中', d.contentAll);
         }
       });
+      tickStop();
       if (res.reasoning && !tb) ensureThink().push(res.reasoning);
 
       let obj = null;
       try { obj = parseModel(res.content); } catch (e) {}
       if (!obj) {
-        sys('模型返回的内容无法解析，原文如下：', '#ffb454');
-        if (live) live.set(res.content); else sys(String(res.content).slice(0, 700));
-        status.textContent = '解析失败';
+        const text = String(res.content || '');
+        const truncated = res.finishReason === 'length';
+        if (!text.trim() || truncated) {
+          warn('输出被截断：思考把输出上限吃光了', [
+            '本次上限 max_tokens = ' + num(c.maxtok),
+            '模型实际写了：思考 ' + num((res.reasoning || '').length) + ' 字，正文 ' + num(text.length) + ' 字',
+            text.trim() ? '结果：正文不完整，JSON 解析失败，没有填入任何答案。' : '结果：正文为空，没有填入任何答案。',
+            '怎么处理（任选其一）：',
+            '① 思考强度降到 low 或 off —— 最直接',
+            '② 右上「设置」把「输出上限 max_tokens」调大，例如 128000',
+            '③ 换更省 token 的模型',
+          ]);
+          if (live) live.set('（输出被截断，' + (text.trim() ? '正文不完整' : '正文为空') + '）');
+          status.textContent = '输出被截断';
+        } else {
+          warn('模型返回的不是合法 JSON', [
+            '正文长度 ' + num(text.length) + ' 字',
+            '可能是模型跑偏或格式问题，下面是原文开头。',
+          ]);
+          if (live) live.set(text.slice(0, 700));
+          status.textContent = '解析失败';
+        }
         return;
+      }
+      if (res.finishReason === 'length') {
+        sys('注意：本次输出触到了上限，答案可能不完整，建议调大「输出上限」或降低思考强度。', '#ffb454');
       }
 
       const finalText = obj.reply || '（模型没有写说明）';
@@ -737,6 +830,7 @@
       sys('出错：' + (err && err.message ? err.message : String(err)), '#ff6b6b');
       status.textContent = '出错';
     } finally {
+      tickStop();
       busy = false;
       sendBtn.disabled = false;
       doAll.disabled = false;
@@ -768,7 +862,7 @@
     e.stopPropagation();
     const hide = bodyWrap.style.display !== 'none';
     bodyWrap.style.display = hide ? 'none' : 'flex';
-    panel.style.width = hide ? 'auto' : '392px';
+    panel.style.width = hide ? '300px' : '392px';
     panel.style.maxHeight = hide ? 'none' : '80vh';
     e.currentTarget.textContent = hide ? '▸' : '▾';
     e.currentTarget.title = hide ? '展开' : '折叠';
