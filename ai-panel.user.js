@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.9
+// @version      0.3.10
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -477,7 +477,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.9</span></span>'
+  head.innerHTML = '<span>DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.10</span></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:14px">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
     + '<span id="dsh-min" class="dsh-ctl" title="折叠">▾</span>'
@@ -831,9 +831,29 @@
 
   // 只在真正的答题页挂面板。
   // 判据顺序：先排除列表/课程页，再看"有没有一道题的痕迹"（一题也算）。
+  // 页面上有没有"提交"按钮（叶子节点、有尺寸、文字很短）。
+  // 只有真正在作答的页面才有，课程页/作业列表/章节/考试列表都没有。
+  function hasSubmitBar() {
+    const cands = document.querySelectorAll('a, button, span, div, input[type=button], input[type=submit]');
+    for (let i = 0; i < cands.length; i++) {
+      const el = cands[i];
+      if (el.tagName !== 'BUTTON' && el.children.length > 0) continue;
+      let t = el.tagName === 'INPUT' ? el.value : el.textContent;
+      t = String(t || '').trim();
+      if (!t || t.length > 8) continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || r.width > 300) continue;
+      if (/^提交(作业|试卷|答案)?$/.test(t) || t === '交卷' || /^Submit$/i.test(t)) return true;
+    }
+    return false;
+  }
+
   function hasQuestions() {
     const u = location.href;
     if (/\/work\/list|studentcourse/i.test(u)) return false;
+
+    // 0) 最直接：有提交按钮，基本就是在作答
+    if (hasSubmitBar()) return true;
 
     // 1) 题目容器（超星的做法，一题也会有）
     if (document.querySelectorAll('.questionLi, .mark_item, .TiMu').length >= 1) return true;
