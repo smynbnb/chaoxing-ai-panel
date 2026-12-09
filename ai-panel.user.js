@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.16
+// @version      0.3.17
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -252,11 +252,66 @@
   /* ================= 提取 / 应用 ================= */
   const MAX_IMAGES = 12;
 
+  // 只排除明显的界面图标；不做尺寸猜测，老师常把符号截成很小的图
+  function imgUsable(im) {
+    const src = im.currentSrc || im.src || '';
+    if (!src || src.indexOf('data:image/svg') === 0) return false;
+    const cls = String(im.className || '') + ' ' + String(im.id || '') + ' ' + String(im.getAttribute('alt') || '');
+    if (/icon|logo|avatar|emoji|badge|sprite/i.test(cls)) return false;
+    const r = im.getBoundingClientRect();
+    if (r.width < 16 || r.height < 12) return false;   // 只挡真正的装饰点
+    return true;
+  }
+
+  // 把容器渲染成文本，遇到图片就换成〔图N〕，顺序与原页面一致
+  function serializeWithImages(host, reg, skip) {
+    const parts = [];
+    let budget = 900;
+    const walk = (node) => {
+      if (!node || budget <= 0) return;
+      if (node.nodeType === 3) {
+        const t = node.nodeValue || '';
+        if (t.trim()) {
+          parts.push(t.replace(/\s+/g, ' '));
+          budget -= t.length;
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (skip && skip.has(node)) return;
+      const tag = node.tagName;
+      if (tag === 'IMG') {
+        const n = reg.take(node);
+        if (n) { parts.push('〔图' + n + '〕'); budget -= 6; }
+        return;
+      }
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'svg' || tag === 'SVG') return;
+      if (tag === 'BR') { parts.push(' '); return; }
+      for (let i = 0; i < node.childNodes.length; i++) walk(node.childNodes[i]);
+    };
+    walk(host);
+    return parts.join('').replace(/\s+/g, ' ').trim().slice(0, 600);
+  }
+
   async function collect() {
     await revealBlanks();
     const gs = groups();
     const slots = blankSlots();
     const boxes = Array.from(document.querySelectorAll('.questionLi, .mark_item, .TiMu'));
+
+    const reg = {
+      list: [],
+      seen: new Map(),
+      take(im) {
+        if (this.seen.has(im)) return this.seen.get(im);
+        if (this.list.length >= MAX_IMAGES) return 0;
+        if (!imgUsable(im)) return 0;
+        const idx = this.list.length + 1;
+        this.list.push({ src: im.currentSrc || im.src });
+        this.seen.set(im, idx);
+        return idx;
+      },
+    };
 
     const boxOf = (el) => {
       for (let i = 0; i < boxes.length; i++) {
@@ -265,46 +320,32 @@
       return (el.closest && el.closest('.questionLi')) || (el.parentElement && el.parentElement.parentElement);
     };
 
-    const images = [];
-    const imgsOf = (host) => {
-      if (!host) return [];
-      const out = [];
-      Array.from(host.querySelectorAll('img')).forEach((im) => {
-        if (images.length >= MAX_IMAGES) return;
-        const r = im.getBoundingClientRect();
-        if (r.width < 40 || r.height < 30) return;   // 跳过图标
-        const src = im.currentSrc || im.src || '';
-        if (!src) return;
-        images.push({ src });
-        out.push(images.length);
-      });
-      return out;
-    };
-
     const questions = [];
     const usedBoxes = new Set();
 
     gs.forEach((g, i) => {
       const host = boxOf(g.items[0]);
       if (host) usedBoxes.add(host);
-      questions.push({
-        i: i + 1,
-        type: g.kind,
-        stem: stemOf(g),
-        options: g.items.map((r, j) => ({ letter: LETTERS[j] || '', text: optText(r) })),
-        imgs: imgsOf(host),
-      });
+      const optList = wrapOf(g.items[0]).parentElement;
+      const skip = host && optList && host !== optList && host.contains(optList) ? new Set([optList]) : null;
+      const before = reg.list.length;
+      const stem = host ? serializeWithImages(host, reg, skip) : stemOf(g);
+      const options = g.items.map((r, j) => ({
+        letter: LETTERS[j] || '',
+        text: serializeWithImages(wrapOf(r), reg).replace(/^[A-E]\s*[.、:：]?\s*/, '').trim(),
+      }));
+      const imgs = [];
+      for (let k = before + 1; k <= reg.list.length; k++) imgs.push(k);
+      questions.push({ i: i + 1, type: g.kind, stem, options, imgs });
     });
 
-    slots.forEach((s, k) => {
-      if (s.box) usedBoxes.add(s.box);
-      questions.push({
-        i: gs.length + k + 1,
-        k: k + 1,
-        type: 'blank',
-        stem: stemOfBox(s.box),
-        imgs: imgsOf(s.box),
-      });
+    slots.forEach((s2, k) => {
+      if (s2.box) usedBoxes.add(s2.box);
+      const before = reg.list.length;
+      const stem = s2.box ? serializeWithImages(s2.box, reg, null) : '';
+      const imgs = [];
+      for (let k2 = before + 1; k2 <= reg.list.length; k2++) imgs.push(k2);
+      questions.push({ i: gs.length + k + 1, k: k + 1, type: 'blank', stem, imgs });
     });
 
     // 上传类题目：既没有选项也没有填空，以前会整个漏掉
@@ -313,17 +354,15 @@
       const txt = b.innerText || '';
       const hasFile = !!b.querySelector('input[type=file]');
       if (!hasFile && !/点击上传|上传图片|上传文件|上传附件/.test(txt)) return;
-      questions.push({
-        i: questions.length + 1,
-        type: 'file',
-        stem: stemOfBox(b),
-        imgs: imgsOf(b),
-      });
+      const before = reg.list.length;
+      const stem = serializeWithImages(b, reg, null);
+      const imgs = [];
+      for (let k = before + 1; k <= reg.list.length; k++) imgs.push(k);
+      questions.push({ i: questions.length + 1, type: 'file', stem, imgs });
     });
 
-    return { groups: gs.length, blanks: slots.length, questions, images };
+    return { groups: gs.length, blanks: slots.length, questions, images: reg.list };
   }
-
   // 用油猴的特权请求抓图，绕过跨域；再缩放到小尺寸，省 token
   function fetchImageDataUrl(src) {
     return new Promise((resolve) => {
@@ -631,7 +670,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.16</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.17</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
