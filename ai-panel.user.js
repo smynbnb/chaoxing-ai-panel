@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.4.5
+// @version      0.5.0
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -435,8 +435,7 @@
     });
   }
 
-  async function buildUserContent(instruction, questions, images, onProgress) {
-    const head = '指令：' + instruction + '\n\n题目数据：\n' + JSON.stringify(questions);
+  async function buildUserContent(head, images, onProgress) {
     if (!images.length) return head;
     const parts = [{ type: 'text', text: head + '\n\n下面按编号附上题目里的图片，题目对象的 imgs 字段就是这些编号。' }];
     let bytes = 0;
@@ -554,19 +553,28 @@
   });
 
   const SYSTEM = [
-    '你是中文机械制造/材料成形课程的做题助手。',
-    '用户会给你一套作业题目的 JSON，以及一句指令。',
-    '你必须只输出一个 JSON 对象，不要输出任何其他文字、不要用代码块包裹。',
-    '格式：{"reply":"给用户看的简短说明","answers":[{"i":1,"pick":"A"},{"i":73,"k":1,"text":"塑性变形"}]}',
-    '规则：',
-    '1. 选择题用 pick，值是 A/B/C/D 字母，必须落在该题 options 的 letter 范围内。',
-    '2. 填空题用 text；k 是第几空，从 1 开始。',
-    '3. 如果用户只是提问、不需要填答案，answers 返回空数组，把回答写进 reply。',
-    '4. 拿不准的题也要给出答案，但要在 reply 里点明是哪几题不确定。',
-    '5. 题号 i 必须与输入 JSON 里的 i 一一对应，不要自己重编号。',
-    '6. 题干里标注〔公式/图〕的部分是从图片或数学公式还原的，可能不完整；遇到这种情况请结合上下文判断。',
-    '7. 题目对象里的 imgs 是该题附带图片的编号，图片会按编号附在消息末尾。凡是关键信息在图片里、而你看不清或不确定的题，必须在 reply 里点名说明是哪几题不确定，不要硬猜。',
-    '8. type 为 file 的题目需要用户上传文件或图片，脚本无法代替上传。如果题目其实可以用文字作答，请照常给出 text 答案；确实必须上传的，在 reply 里说明并把该题留空。',
+    '你是大学生作业助手。用户会把页面解析结果交给你：',
+    '{ "questions": [...], "brief": "作业要求文字", "hasEditor": true/false }',
+    '',
+    '你要先判断这是哪种任务，再直接做掉。只输出一个 JSON 对象：',
+    '{"reply":"给用户看的简短说明","type":"answers|essay|none","answers":[...],"essay":"正文"}',
+    '',
+    '判断规则：',
+    '1. questions 非空 → type=answers，逐题作答：',
+    '   - 选择题用 pick，值是 A/B/C/D 字母，必须在 options 的 letter 范围内；',
+    '   - 填空题用 text；k 是第几空（从 1 开始）；',
+    '   - 题号 i 必须与输入一致，不要重编号。',
+    '2. questions 为空且 brief 非空且 hasEditor 为 true → type=essay，按 brief 写正文：',
+    '   - essay 是可直接粘贴的纯文本，不要 Markdown 标记（#、*、- 都不要）；',
+    '   - 第一行自拟一个具体题目；',
+    '   - 论据真实可查，拿不准的数字不要编，改成定性表述；',
+    '   - 篇幅按 brief 要求，不要套话注水。',
+    '3. questions 为空且 brief 为空 → type=none，在 reply 里说明页面上看到了什么、缺什么。',
+    '',
+    '其他规则：',
+    '- 题干的〔图N〕是题目配图编号，图片按编号附在消息末尾；看不清或不确定的题，必须在 reply 里点名说明，不要硬猜。',
+    '- type 为 file 的题需要上传文件，脚本无法代替；若题目其实能文字作答就照常给答案，否则在 reply 里说明并留空。',
+    '- 不要输出 JSON 以外的任何内容。',
   ].join('\n');
 
   function callModel(userContent, onDelta, sysPrompt) {
@@ -702,7 +710,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.5</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.5.0</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -842,13 +850,10 @@
   const quick = document.createElement('div');
   quick.style.cssText = 'padding:0 12px 8px;display:flex;gap:8px';
   const doAll = document.createElement('button');
-  doAll.textContent = '一键做完这套题';
+  doAll.textContent = '一键完成';
   doAll.style.cssText = 'flex:1;padding:7px 0;border:0;border-radius:6px;background:#3d4a63;color:#fff;cursor:pointer;font-size:12.5px';
-  const doWrite = document.createElement('button');
-  doWrite.textContent = '写作';
-  doWrite.style.cssText = 'flex:0 0 76px;padding:7px 0;border:0;border-radius:6px;background:#5a4a7a;color:#fff;cursor:pointer;font-size:12.5px';
-  doWrite.title = '按作业详情里的要求写正文，并写入编辑器';
-  quick.append(doAll, doWrite);
+  doAll.title = '自动判断：有题目就答题，只有作业要求就写正文';
+  quick.append(doAll);
 
   // ---------- 视频控制（倍速 / 自动下一节 / 静音） ----------
   const videoBar = document.createElement('div');
@@ -1201,75 +1206,6 @@
       return true;
     } catch (e) { return false; }
   }
-  async function runWrite() {
-    if (busy) { sys('上一个任务还没结束', '#ffb454'); return; }
-    const c = cfg();
-    if (!c.key) { cfgBox.style.display = 'block'; sys('请先在“设置”里填 API key', '#ffb454'); return; }
-
-    const ed = findEditor();
-    if (!ed) {
-      sys('没找到可写入的编辑框（页面需要有可编辑区域）。', '#ffb454');
-      return;
-    }
-    const brief = readBrief(ed);
-    if (!brief || brief.length < 20) {
-      sys('没读到作业要求。试试先点开页面上方的「作业详情」再点「写作」。', '#ffb454');
-      return;
-    }
-
-    busy = true;
-    sendBtn.disabled = true;
-    doAll.disabled = true;
-    doWrite.disabled = true;
-    try {
-      status.textContent = '写作中…';
-      sys('作业要求 ' + num(brief.length) + ' 字，已发送 · ' + c.model + ' · 思考 ' + c.think);
-      tickStart();
-      const res = await callModel(
-        '作业要求：\n' + brief + '\n\n请直接输出正文，不要任何解释或前后缀。',
-        (d) => { if (d.content) tickSet('写作中', d.contentAll); },
-        WRITE_SYSTEM
-      );
-      tickStop();
-
-      const text = String(res.content || '').trim();
-      if (!text) {
-        warn('模型没有返回正文', ['finish_reason=' + (res.finishReason || '?') + '，思考 ' + num((res.reasoning || '').length) + ' 字']);
-        status.textContent = '写作失败';
-        return;
-      }
-
-      const old = editorText(ed).trim();
-      let mode = 'replace';
-      if (old) {
-        mode = window.confirm('编辑器里已有 ' + num(old.length) + ' 字。\n确定 = 覆盖\n取消 = 追加到末尾') ? 'replace' : 'append';
-      }
-      const ok = writeEditor(ed, text, mode);
-      bubble('ai', text.length > 800 ? text.slice(0, 800) + '\n…（全文 ' + num(text.length) + ' 字，已写入编辑器）' : text);
-      sys('⚠ 以上内容由 AI 生成，提交前请自行核对与修改，风险自负。', '#ffb454');
-      sys(ok ? ('已写入编辑器（' + (mode === 'append' ? '追加' : '覆盖') + '），共 ' + num(text.length) + ' 字')
-             : '写入编辑器失败，请手动复制上面的文字', ok ? '#7fd18b' : '#ff6b6b');
-      status.textContent = ok ? '写作完成（未提交）' : '写入失败';
-
-      const u = res.usage || {};
-      const ci = costOf(c.model, u, new Date());
-      const spent = (Number(GM_getValue(K_SPENT, 0)) || 0) + ci.cost;
-      const cnt = (Number(GM_getValue(K_COUNT, 0)) || 0) + 1;
-      GM_setValue(K_SPENT, spent);
-      GM_setValue(K_COUNT, cnt);
-      sys('本次 ' + yuan(ci.cost) + ' · 入 ' + num(u.prompt_tokens || 0) + ' · 出 ' + num(ci.out)
-        + ' · ' + ((res.ms / 1000).toFixed(1)) + 's · 累计 ' + yuan(spent) + '/' + cnt + ' 次', '#9fb4d8');
-    } catch (err) {
-      sys('出错：' + (err && err.message ? err.message : String(err)), '#ff6b6b');
-      status.textContent = '出错';
-    } finally {
-      tickStop();
-      busy = false;
-      sendBtn.disabled = false;
-      doAll.disabled = false;
-      doWrite.disabled = false;
-    }
-  }
   async function run(instruction) {
     if (busy) { sys('上一个任务还没结束', '#ffb454'); return; }
     const c = cfg();
@@ -1303,16 +1239,27 @@
     try {
       status.textContent = '读取页面…';
       const r = await collect();
+      const ed = findEditor();
+      const brief = readBrief(ed);
       const nFile = r.questions.filter((q) => q.type === 'file').length;
-      if (!r.questions.length) {
-        status.textContent = '未找到题目';
-        sys('这个页面上没有解析到题目。', '#ffb454');
-        if (findEditor()) {
-          sys('检测到可编辑的答题框 —— 如果这是写文章/写作业页，请点旁边的「写作」。', '#ffb454');
-        }
+
+      if (!r.questions.length && !brief) {
+        status.textContent = '没找到内容';
+        sys('页面上既没解析到题目，也没读到作业要求。', '#ffb454');
+        sys('如果是写文章页：确认题目文字在编辑框附近，或先点开「作业详情」。', '#ffb454');
         return;
       }
-      sys('读到 ' + r.groups + ' 组选择 / ' + r.blanks + ' 个填空' + (nFile ? ' / ' + nFile + ' 题需上传（跳过）' : ''));
+
+      if (r.questions.length) {
+        sys('读到 ' + r.groups + ' 组选择 / ' + r.blanks + ' 个填空' + (nFile ? ' / ' + nFile + ' 题需上传（跳过）' : ''));
+      } else {
+        sys('没有选择题/填空题，按写作任务处理');
+      }
+      if (brief) sys('作业要求 ' + num(brief.length) + ' 字');
+      if (!ed) sys('页面上没有可写入的编辑框，结果只显示在对话区', '#ffb454');
+
+      const payload = { questions: r.questions, brief: brief || '', hasEditor: !!ed };
+      const headText = instruction + '\n\n页面数据：\n' + JSON.stringify(payload);
 
       let userContent;
       if (r.images.length && /pro/i.test(c.model)) {
@@ -1323,13 +1270,13 @@
         tickStart();
         tickSet('抓图', '0/' + r.images.length);
         sys('题目里含 ' + r.images.length + ' 张图片，正在抓取（会额外消耗 token）');
-        userContent = await buildUserContent(instruction, r.questions, r.images, (k, n) => {
+        userContent = await buildUserContent(headText, r.images, (k, n) => {
           status.textContent = '抓取图片 ' + k + '/' + n;
           tickSet('抓图', k + '/' + n);
         });
         tickStop();
       } else {
-        userContent = await buildUserContent(instruction, r.questions, [], null);
+        userContent = await buildUserContent(headText, [], null);
       }
 
       status.textContent = c.think === 'off' ? '请求中…' : '思考中…';
@@ -1360,7 +1307,7 @@
           warn('输出被截断：思考把输出上限吃光了', [
             '本次上限 max_tokens = ' + num(c.maxtok),
             '模型实际写了：思考 ' + num((res.reasoning || '').length) + ' 字，正文 ' + num(text.length) + ' 字',
-            text.trim() ? '结果：正文不完整，JSON 解析失败，没有填入任何答案。' : '结果：正文为空，没有填入任何答案。',
+            text.trim() ? '结果：正文不完整，JSON 解析失败，没有填入任何内容。' : '结果：正文为空，没有填入任何内容。',
             '怎么处理（任选其一）：',
             '① 思考强度降到 low 或 off —— 最直接',
             '② 右上「设置」把「输出上限 max_tokens」调大，例如 128000',
@@ -1379,11 +1326,13 @@
         return;
       }
       if (res.finishReason === 'length') {
-        sys('注意：本次输出触到了上限，答案可能不完整，建议调大「输出上限」或降低思考强度。', '#ffb454');
+        sys('注意：本次输出触到了上限，内容可能不完整，建议调大「输出上限」或降低思考强度。', '#ffb454');
       }
 
-      const finalText = obj.reply || '（模型没有写说明）';
-      if (live) live.set(finalText); else bubble('ai', finalText);
+      const finalText = obj.reply || '';
+      if (finalText) {
+        if (live) live.set(finalText); else bubble('ai', finalText);
+      }
 
       const u = res.usage || {};
       const ci = costOf(c.model, u, new Date());
@@ -1398,6 +1347,28 @@
         + ' · ' + (ci.peak ? '高峰价' : '空闲价')
         + ' · 累计 ' + yuan(spent) + '/' + cnt + ' 次', '#9fb4d8');
 
+      const essay = String(obj.essay || '').trim();
+      if (essay) {
+        if (!ed) {
+          bubble('ai', essay.length > 1200 ? essay.slice(0, 1200) + '\n…（共 ' + num(essay.length) + ' 字）' : essay);
+          sys('没有可写入的编辑框，请手动复制上面的正文。', '#ffb454');
+          status.textContent = '写作完成（未写入）';
+          return;
+        }
+        const old = editorText(ed).trim();
+        let mode = 'replace';
+        if (old) {
+          mode = window.confirm('编辑器里已有 ' + num(old.length) + ' 字。\n确定 = 覆盖\n取消 = 追加到末尾') ? 'replace' : 'append';
+        }
+        const ok = writeEditor(ed, essay, mode);
+        bubble('ai', essay.length > 900 ? essay.slice(0, 900) + '\n…（全文 ' + num(essay.length) + ' 字）' : essay);
+        sys('⚠ 以上内容由 AI 生成，提交前请自行核对与修改，风险自负。', '#ffb454');
+        sys(ok ? ('已写入编辑器（' + (mode === 'append' ? '追加' : '覆盖') + '），共 ' + num(essay.length) + ' 字')
+               : '写入编辑器失败，请手动复制上面的正文', ok ? '#7fd18b' : '#ff6b6b');
+        status.textContent = ok ? '写作完成（未提交）' : '写入失败';
+        return;
+      }
+
       const typeByI = new Map(r.questions.map((q) => [q.i, q.type]));
       const answers = (Array.isArray(obj.answers) ? obj.answers : []).filter((a) => {
         if (typeByI.get(Number(a.i)) === 'file') {
@@ -1406,7 +1377,11 @@
         }
         return true;
       });
-      if (!answers.length) { status.textContent = '仅问答，未填答案'; return; }
+      if (!answers.length) {
+        status.textContent = '未作答';
+        sys('模型没有给出可填的答案。', '#ffb454');
+        return;
+      }
       const rs = apply(answers);
       const okN = rs.filter((x) => x.ok).length;
       rs.filter((x) => !x.ok).forEach((x) => sys('第' + x.i + '题失败：' + x.msg, '#ff9a5a'));
@@ -1423,7 +1398,6 @@
       sendBtn.style.opacity = '1';
     }
   }
-
   sendBtn.onclick = () => {
     const t = ask.value.trim();
     if (!t) return;
@@ -1433,13 +1407,9 @@
   };
   ask.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendBtn.click(); });
   doAll.onclick = () => {
-    const t = '请完成这套作业的全部题目，选择题按 A/B/C/D 作答，填空题给出需要填的词。';
-    sys('一键做完这套题');
+    const t = '请根据页面数据自行判断：有题目就逐题作答，只有作业要求就写正文。';
+    sys('一键完成');
     run(t);
-  };
-  doWrite.onclick = () => {
-    sys('写作模式：读取作业要求');
-    runWrite();
   };
 
   const bodyWrap = document.createElement('div');
