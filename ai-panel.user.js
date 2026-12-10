@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.4.4
+// @version      0.4.5
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -702,7 +702,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.4</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.5</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -1055,16 +1055,62 @@
 
   const cleanText = (t) => String(t || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
 
-  function readBrief() {
-    const boxes = Array.from(document.querySelectorAll('div,section,article,dialog'));
-    const cands = boxes
+  // 取编辑框上方/前面的文字：题目直接写在编辑框上面时，这是最准的来源
+  function textAbove(el) {
+    const parts = [];
+    let node = el;
+    let hops = 0;
+    while (node && hops < 5) {
+      hops += 1;
+      let sib = node.previousSibling;
+      let guard = 0;
+      while (sib && guard < 60) {
+        guard += 1;
+        if (parts.join('').length > 3000) break;
+        if (sib.nodeType === 1) {
+          if (!(sib.closest && sib.closest('#' + PANEL_ID))) {
+            const t = (sib.innerText || '').trim();
+            if (t) parts.unshift(t);
+          }
+        } else if (sib.nodeType === 3) {
+          const t = (sib.nodeValue || '').trim();
+          if (t) parts.unshift(t);
+        }
+        sib = sib.previousSibling;
+      }
+      node = node.parentElement;
+    }
+    return parts.join('\n').trim();
+  }
+
+  function readBrief(ed) {
+    // 1) 作业详情弹窗（优先，最完整）
+    const dlg = Array.from(document.querySelectorAll('div,section,article,dialog'))
       .filter((el) => {
         if (el.closest && el.closest('#' + PANEL_ID)) return false;
         const t = el.innerText || '';
-        return t.length > 80 && t.length < 6000 && /作业详情|题目|要求|字数|不少于|请以/.test(t);
+        return t.length > 80 && t.length < 8000 && /^作业详情/.test(t.trim());
+      })
+      .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0];
+    if (dlg) return cleanText(dlg.innerText).slice(0, 4000);
+
+    // 2) 编辑框上方的文字（题目就写在答题框上面）
+    if (ed && ed.el) {
+      const above = textAbove(ed.el);
+      if (above.length >= 20) return cleanText(above).slice(0, 4000);
+    }
+
+    // 3) 再退一步：全页找含要求字样的块
+    const cands = Array.from(document.querySelectorAll('div,section,article'))
+      .filter((el) => {
+        if (el.closest && el.closest('#' + PANEL_ID)) return false;
+        const t = el.innerText || '';
+        return t.length > 80 && t.length < 6000 && /题目|要求|字数|不少于|请以|论述|谈谈/.test(t);
       })
       .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
     if (cands.length) return cleanText(cands[0].innerText).slice(0, 4000);
+
+    // 4) 最后兜底：整页文字（剔除自己的面板）
     try {
       const clone = document.body.cloneNode(true);
       const own = clone.querySelector('#' + PANEL_ID);
@@ -1160,14 +1206,14 @@
     const c = cfg();
     if (!c.key) { cfgBox.style.display = 'block'; sys('请先在“设置”里填 API key', '#ffb454'); return; }
 
-    const brief = readBrief();
-    if (!brief || brief.length < 20) {
-      sys('没读到作业要求。请先点开页面上方的「作业详情」，再点「写作」。', '#ffb454');
-      return;
-    }
     const ed = findEditor();
     if (!ed) {
       sys('没找到可写入的编辑框（页面需要有可编辑区域）。', '#ffb454');
+      return;
+    }
+    const brief = readBrief(ed);
+    if (!brief || brief.length < 20) {
+      sys('没读到作业要求。试试先点开页面上方的「作业详情」再点「写作」。', '#ffb454');
       return;
     }
 
