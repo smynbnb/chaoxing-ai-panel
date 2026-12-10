@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.4.0
+// @version      0.4.1
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -702,7 +702,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.0</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.1</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -855,7 +855,7 @@
 
   const rateSel = document.createElement('select');
   rateSel.style.cssText = 'padding:2px 6px;border:1px solid #33415a;border-radius:5px;background:#0f131b;color:#e6e8ee;font-size:12px';
-  ['0.75', '1', '1.25', '1.5', '1.75', '2', '2.5', '3'].forEach((v) => {
+  ['0.75', '1', '1.25', '1.5', '1.75', '2', '2.5', '3', '4', '6', '8', '12', '16', '20'].forEach((v) => {
     const o = document.createElement('option');
     o.value = v;
     o.textContent = v + 'x';
@@ -913,7 +913,11 @@
     if (!v) { videoBar.style.display = 'none'; return; }
     videoBar.style.display = 'flex';
     const rate = Number(rateSel.value) || 1;
-    try { if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate; } catch (e) {}
+    try {
+      if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate;
+      if (Math.abs(v.playbackRate - rate) > 0.05) rateSel.title = '实际 ' + v.playbackRate + 'x（被浏览器或页面限制）';
+      else rateSel.title = '实际 ' + v.playbackRate + 'x';
+    } catch (e) { rateSel.title = '该倍速不被支持'; }
     try { v.muted = muteChk._box.checked; } catch (e) {}
     if (autoChk._box.checked && v.duration > 5 && !v.paused && (v.ended || v.duration - v.currentTime < 1.2)) {
       if (Date.now() - lastNext > 6000) {
