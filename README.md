@@ -1,16 +1,22 @@
-# chaoxing-ai-panel
+# 网课 AI 面板（油猴脚本）
 
-网课平台的 AI 面板，油猴脚本。在页面里读题、调用大模型、把结果填回页面；也能自动连播课件。
+一个通用的网课平台 AI 助手：在页面里读题、调用大模型、把结果填回页面；也能自动连播课件。
 
 **只填充、只推进，从不提交。**
 
-实测平台：超星（学习通）作业页、优学院（`ulearning.cn`）作业/写作页与课件。
+已适配：
+
+| 平台 | 答题 / 写作 | 课件连播 |
+|---|---|---|
+| 超星（学习通） | ✅ | — |
+| 优学院 `ulearning.cn` | ✅ | ✅ |
+| 其它 | 走通用逻辑，需按实际结构补适配 | 有 `<video>` 即可 |
 
 ## 安装
 
 1. 浏览器装 Tampermonkey（油猴）。
 2. 安装脚本，二选一：
-   - 打开 <https://raw.githubusercontent.com/smynbnb/chaoxing-ai-panel/main/ai-panel.user.js>，Tampermonkey 会弹安装页。
+   - 打开 <https://raw.githubusercontent.com/smynbnb/ol-course-ai-panel/main/ai-panel.user.js>，Tampermonkey 会弹安装页。
    - 或新建脚本，整段粘贴文件内容后 `Ctrl+S`。
 3. 打开作业页或课件页，出现「DSH 做题助手」面板。
 
