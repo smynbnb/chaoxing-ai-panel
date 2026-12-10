@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.3.18
+// @version      0.4.0
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
 // @match        *://mooc2-ans.chaoxing.com/*
+// @match        *://*.ulearning.cn/*
+// @match        *://ulearning.cn/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -31,6 +33,9 @@
   const K_COUNT = 'dsh_ai_count';
   const K_POS = 'dsh_ai_pos';
   const K_MAXTOK = 'dsh_ai_maxtok';
+  const K_RATE = 'dsh_v_rate';
+  const K_AUTO = 'dsh_v_auto';
+  const K_MUTE = 'dsh_v_mute';
 
   // 官方价格（元 / 百万 tokens）：[空闲时段, 高峰时段]
   // 高峰＝北京时间周一至周五 9:00-12:00、14:00-18:00，其余为空闲（半价）
@@ -331,6 +336,13 @@
     const boxOf = (el) => {
       for (let i = 0; i < boxes.length; i++) {
         if (boxes[i].contains(el)) return boxes[i];
+      }
+      // 未知站点兜底：往上找第一个文字量像"一道题"的祖先
+      let box = el;
+      for (let k = 0; k < 10 && box && box.parentElement; k++) {
+        box = box.parentElement;
+        const t = (box.innerText || '').trim();
+        if (t.length >= 12) return box;
       }
       return (el.closest && el.closest('.questionLi')) || (el.parentElement && el.parentElement.parentElement);
     };
@@ -690,7 +702,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.3.18</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.0</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -797,9 +809,24 @@
   hint.style.cssText = 'font-size:11px;color:#6b7690;margin-top:6px;line-height:1.5';
   hint.textContent = 'off 不思考（最快最便宜），low / high / max 依次更强更贵。';
 
+  const diagBtn = document.createElement('button');
+  diagBtn.textContent = '诊断页面结构';
+  diagBtn.style.cssText = 'width:100%;margin-top:6px;padding:5px 0;border:1px solid #3a4a66;border-radius:5px;background:transparent;color:#8b95a8;cursor:pointer;font-size:12px';
+  diagBtn.onclick = () => {
+    const n = (sel) => document.querySelectorAll(sel).length;
+    sys('诊断：radio=' + n('input[type=radio]') + ' · checkbox=' + n('input[type=checkbox]')
+      + ' · textarea=' + n('textarea') + ' · text-input=' + n('input[type=text]')
+      + ' · contenteditable=' + n('[contenteditable]') + ' · ueditor=' + n('.edui-editor')
+      + ' · video=' + n('video') + ' · iframe=' + n('iframe'), '#9fb4d8');
+    const texts = Array.from(document.querySelectorAll('a,button'))
+      .map((b) => String(b.textContent || '').trim())
+      .filter((t) => t && t.length <= 8);
+    sys('按钮：' + Array.from(new Set(texts)).slice(0, 24).join(' / '), '#9fb4d8');
+  };
+
   cfgBox.append(fieldLabel('API 地址'), inBase, fieldLabel('模型'), selModel,
     fieldLabel('思考强度'), selThink, fieldLabel('输出上限 max_tokens'), inMax,
-    fieldLabel('API key'), inKey, saveBtn, hint);
+    fieldLabel('API key'), inKey, saveBtn, diagBtn, hint);
 
   const row = document.createElement('div');
   row.style.cssText = 'padding:10px 12px;display:flex;gap:8px';
@@ -818,6 +845,86 @@
   doAll.textContent = '一键做完这套题';
   doAll.style.cssText = 'flex:1;padding:7px 0;border:0;border-radius:6px;background:#3d4a63;color:#fff;cursor:pointer;font-size:12.5px';
   quick.appendChild(doAll);
+
+  // ---------- 视频控制（倍速 / 自动下一节 / 静音） ----------
+  const videoBar = document.createElement('div');
+  videoBar.style.cssText = 'display:none;padding:0 12px 8px;gap:8px;align-items:center;font-size:12px;color:#8b95a8';
+
+  const vLabel = document.createElement('span');
+  vLabel.textContent = '视频';
+
+  const rateSel = document.createElement('select');
+  rateSel.style.cssText = 'padding:2px 6px;border:1px solid #33415a;border-radius:5px;background:#0f131b;color:#e6e8ee;font-size:12px';
+  ['0.75', '1', '1.25', '1.5', '1.75', '2', '2.5', '3'].forEach((v) => {
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = v + 'x';
+    rateSel.appendChild(o);
+  });
+  const savedRate = String(Number(GM_getValue(K_RATE, 1)) || 1);
+  rateSel.value = savedRate;
+  if (!rateSel.value) rateSel.value = '1';
+
+  const mkChk = (text, val) => {
+    const l = document.createElement('label');
+    l.style.cssText = 'display:flex;align-items:center;gap:3px;cursor:pointer';
+    const c = document.createElement('input');
+    c.type = 'checkbox';
+    c.checked = !!val;
+    const sp = document.createElement('span');
+    sp.textContent = text;
+    l.append(c, sp);
+    l._box = c;
+    return l;
+  };
+  const autoChk = mkChk('自动下一节', GM_getValue(K_AUTO, true));
+  const muteChk = mkChk('静音', GM_getValue(K_MUTE, false));
+  videoBar.append(vLabel, rateSel, autoChk, muteChk);
+
+  rateSel.onchange = () => { GM_setValue(K_RATE, Number(rateSel.value) || 1); };
+  autoChk._box.onchange = () => { GM_setValue(K_AUTO, autoChk._box.checked); };
+  muteChk._box.onchange = () => { GM_setValue(K_MUTE, muteChk._box.checked); };
+
+  function currentVideo() {
+    const vs = Array.from(document.querySelectorAll('video')).filter((v) => {
+      const r = v.getBoundingClientRect();
+      return r.width >= 240 && r.height >= 120;
+    });
+    return vs[0] || null;
+  }
+
+  function nextControl() {
+    const cands = Array.from(document.querySelectorAll('a,button,div,span,li'));
+    for (let i = 0; i < cands.length; i++) {
+      const el = cands[i];
+      if (el.children.length > 1) continue;
+      const t = String(el.textContent || '').trim();
+      if (!t || t.length > 10) continue;
+      if (!/^(下一节|下一章|下一课|下一个|下一讲)$/.test(t)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return el;
+    }
+    return null;
+  }
+
+  let lastNext = 0;
+  function videoTick() {
+    const v = currentVideo();
+    if (!v) { videoBar.style.display = 'none'; return; }
+    videoBar.style.display = 'flex';
+    const rate = Number(rateSel.value) || 1;
+    try { if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate; } catch (e) {}
+    try { v.muted = muteChk._box.checked; } catch (e) {}
+    if (autoChk._box.checked && v.duration > 5 && !v.paused && (v.ended || v.duration - v.currentTime < 1.2)) {
+      if (Date.now() - lastNext > 6000) {
+        const b = nextControl();
+        if (b) {
+          lastNext = Date.now();
+          try { b.click(); } catch (e) {}
+        }
+      }
+    }
+  }
 
   const status = document.createElement('div');
   status.style.cssText = 'padding:0 12px 6px;color:#8b95a8;font-size:12px';
@@ -1090,7 +1197,7 @@
 
   const bodyWrap = document.createElement('div');
   bodyWrap.style.cssText = 'display:flex;flex-direction:column;overflow:hidden;flex:1 1 auto;min-height:0';
-  bodyWrap.append(cfgBox, row, quick, status, msgs);
+  bodyWrap.append(cfgBox, row, quick, videoBar, status, msgs);
   panel.append(head, bodyWrap);
 
   head.querySelector('#dsh-x').onclick = (e) => { e.stopPropagation(); panel.remove(); };
@@ -1157,6 +1264,7 @@
   document.documentElement.appendChild(panel);
   refreshStatus();
   sys('已加载。读页面在本机完成，只有题目内容会发给模型。');
+  setInterval(videoTick, 1200);
   }
 
   // 只在真正的答题页挂面板。
@@ -1178,12 +1286,19 @@
     return false;
   }
 
+  function hasVideo() {
+    const vs = Array.from(document.querySelectorAll('video'));
+    return vs.some((v) => {
+      const r = v.getBoundingClientRect();
+      return r.width >= 240 && r.height >= 120;
+    });
+  }
+
   function hasQuestions() {
-    // 唯一判据：页面上真的有一个"提交"按钮。
-    // 课程页、作业列表、章节、考试列表、错题集都没有；各类作答页都有。
+    // 判据：有"提交"按钮 = 作答页；有大视频 = 播放页（需要倍速/连播控制）。
     const u = location.href;
     if (/\/work\/list|studentcourse/i.test(u)) return false;
-    return hasSubmitBar();
+    return hasSubmitBar() || hasVideo();
   }
   (async () => {
     // 应急出口：地址后加 #dsh 可强制显示面板
