@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      1.0.0
+// @version      1.0.2
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -754,7 +754,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v1.0.0</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v1.0.2</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -1435,10 +1435,29 @@
         if (v.dataset.dshSrc !== src) {
           v.dataset.dshSrc = src;
           v.dataset.dshEnded = '';
+          v.dataset.dshSeenAt = '';
         }
       } catch (e) {}
 
       if (t !== lastVideoTime) { lastVideoTime = t; lastVideoAt = Date.now(); }
+
+      // 卡顿/坏视频跳过：
+      //  1) 已经在播但进度 5 秒没变 -> 卡顿
+      //  2) 见了 10 秒还是 t=0 -> 根本没播起来（视频损坏/地址失效）
+      try { if (!v.dataset.dshSeenAt) v.dataset.dshSeenAt = String(Date.now()); } catch (e) {}
+      const seenFor = Date.now() - Number(v.dataset.dshSeenAt || 0);
+      const stalled = t > 0.5 && (Date.now() - lastVideoAt > 5000);
+      const neverStarted = t <= 0.5 && seenFor > 10000;
+      if ((stalled || neverStarted) && !manualPaused && !document.hidden) {
+        if (Date.now() - lastNext > 1000) {
+          lastNext = Date.now();
+          const why = neverStarted ? '视频 10 秒未能开始播放' : '视频卡住超过 5 秒';
+          if (clickNextPage()) sys(why + '，跳过');
+          else sys(why + '，但没找到翻页按钮', '#ffb454');
+        }
+        return;
+      }
+
       // 只看 ended：原生事件，或事件监听打上的标记。手动暂停不会误判。
       const endedNow = v.ended || v.dataset.dshEnded === '1';
       if (!endedNow) {
