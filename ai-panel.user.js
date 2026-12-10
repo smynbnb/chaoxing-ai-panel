@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.4.3
+// @version      0.4.4
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -702,7 +702,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.3</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.4</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -1258,6 +1258,14 @@
       status.textContent = '读取页面…';
       const r = await collect();
       const nFile = r.questions.filter((q) => q.type === 'file').length;
+      if (!r.questions.length) {
+        status.textContent = '未找到题目';
+        sys('这个页面上没有解析到题目。', '#ffb454');
+        if (findEditor()) {
+          sys('检测到可编辑的答题框 —— 如果这是写文章/写作业页，请点旁边的「写作」。', '#ffb454');
+        }
+        return;
+      }
       sys('读到 ' + r.groups + ' 组选择 / ' + r.blanks + ' 个填空' + (nFile ? ' / ' + nFile + ' 题需上传（跳过）' : ''));
 
       let userContent;
