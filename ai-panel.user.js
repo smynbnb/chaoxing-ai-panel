@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      1.0.2
+// @version      1.0.3
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -754,7 +754,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v1.0.2</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v1.0.3</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -1387,14 +1387,25 @@
     lastChainState = chainNow;
     if (!chainNow) return;
 
-    // 1) 整章完成弹窗：点「继续下一章」
+    // 1) 章节结束弹窗：完整完成、部分完成都会弹，一律点「继续下一章」。
+    //    弹窗的遮罩会挡住底层页面，此时点「下一页」是无效的。
+    let dlgOpen = false;
+    try {
+      const wraps = Array.from(document.querySelectorAll('.el-dialog__wrapper, .el-dialog, .ul-dialog__wrapper, [role=dialog]'));
+      dlgOpen = wraps.some((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width < 200 || r.height < 100) return false;
+        const cs = window.getComputedStyle(el);
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity || 1) > 0.05;
+      });
+    } catch (e) {}
     const bodyText = document.body ? (document.body.innerText || '') : '';
-    if (/恭喜你完成本章|完成本章的学习/.test(bodyText)) {
-      const go = byText(/^(继续下一章|下一章|继续学习)/);
+    if (dlgOpen && /完成本章|未完成学习|继续下一章/.test(bodyText)) {
+      const go = byText(/^(继续下一章|下一章)$/, normBtn);
       if (go && Date.now() - lastNext > 1000) {
         lastNext = Date.now();
-        sys('整章完成，下一章');
-        try { go.click(); } catch (e) {}
+        sys('章节结束，下一章');
+        fireClick(go);
         return;
       }
       // 没有"继续下一章"了 = 整门课跑完，关掉自己让课件栏接着开下一个
