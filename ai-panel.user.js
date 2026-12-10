@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DSH 做题助手
 // @namespace    local.dsh
-// @version      0.4.1
+// @version      0.4.3
 // @description  面板内直连大模型 API：读取页面题目、把答案填回页面。可选思考强度与模型，显示 token 与花销。不自动提交。
 // @match        *://mooc1.chaoxing.com/*
 // @match        *://mooc1-1.chaoxing.com/*
@@ -569,7 +569,7 @@
     '8. type 为 file 的题目需要用户上传文件或图片，脚本无法代替上传。如果题目其实可以用文字作答，请照常给出 text 答案；确实必须上传的，在 reply 里说明并把该题留空。',
   ].join('\n');
 
-  function callModel(userContent, onDelta) {
+  function callModel(userContent, onDelta, sysPrompt) {
     const c = cfg();
     if (!c.key) return Promise.reject(new Error('还没填 API key'));
     const body = {
@@ -578,7 +578,7 @@
       stream: true,
       stream_options: { include_usage: true },
       messages: [
-        { role: 'system', content: SYSTEM },
+        { role: 'system', content: sysPrompt || SYSTEM },
         { role: 'user', content: userContent },
       ],
     };
@@ -702,7 +702,7 @@
 
   const head = document.createElement('div');
   head.style.cssText = 'padding:9px 12px;background:#26324a;font-weight:600;display:flex;justify-content:space-between;align-items:center;cursor:move;user-select:none;touch-action:none';
-  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.1</span></span>'
+  head.innerHTML = '<span style="flex:0 0 auto">DSH 做题助手 <span style="opacity:.5;font-weight:400;font-size:11px">v0.4.3</span></span>'
     + '<span id="dsh-tick" style="flex:1 1 auto;margin:0 10px;font-weight:400;font-size:11px;color:#8fa3c8;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:none"></span>'
     + '<span style="display:flex;gap:4px;align-items:center;margin-left:auto;flex:0 0 auto">'
     + '<span id="dsh-cfg" class="dsh-ctl" title="设置">设置</span>'
@@ -844,7 +844,11 @@
   const doAll = document.createElement('button');
   doAll.textContent = '一键做完这套题';
   doAll.style.cssText = 'flex:1;padding:7px 0;border:0;border-radius:6px;background:#3d4a63;color:#fff;cursor:pointer;font-size:12.5px';
-  quick.appendChild(doAll);
+  const doWrite = document.createElement('button');
+  doWrite.textContent = '写作';
+  doWrite.style.cssText = 'flex:0 0 76px;padding:7px 0;border:0;border-radius:6px;background:#5a4a7a;color:#fff;cursor:pointer;font-size:12.5px';
+  doWrite.title = '按作业详情里的要求写正文，并写入编辑器';
+  quick.append(doAll, doWrite);
 
   // ---------- 视频控制（倍速 / 自动下一节 / 静音） ----------
   const videoBar = document.createElement('div');
@@ -1039,6 +1043,187 @@
 
   let busy = false;
 
+  const WRITE_SYSTEM = [
+    '你是中文写作助手，为大学生的课程作业写初稿。',
+    '用户会给你作业要求，请直接输出可以粘贴的正文：',
+    '1. 不要输出 JSON，不要用 Markdown 标记（#、*、- 这类符号都不要）。',
+    '2. 第一行自拟一个具体、不空泛的题目。',
+    '3. 分段写作，论点明确；论据要真实可查，拿不准的具体数字不要编，改成定性表述。',
+    '4. 篇幅按作业要求，不要用套话注水。',
+    '5. 不要出现“作为 AI”“以下是”这类话。',
+  ].join('\n');
+
+  const cleanText = (t) => String(t || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+
+  function readBrief() {
+    const boxes = Array.from(document.querySelectorAll('div,section,article,dialog'));
+    const cands = boxes
+      .filter((el) => {
+        if (el.closest && el.closest('#' + PANEL_ID)) return false;
+        const t = el.innerText || '';
+        return t.length > 80 && t.length < 6000 && /作业详情|题目|要求|字数|不少于|请以/.test(t);
+      })
+      .sort((a, b) => (a.innerText || '').length - (b.innerText || '').length);
+    if (cands.length) return cleanText(cands[0].innerText).slice(0, 4000);
+    try {
+      const clone = document.body.cloneNode(true);
+      const own = clone.querySelector('#' + PANEL_ID);
+      if (own) own.remove();
+      return cleanText(clone.innerText || '').slice(0, 4000);
+    } catch (e) { return ''; }
+  }
+
+  const boxArea = (el) => {
+    const r = el.getBoundingClientRect();
+    return Math.max(0, r.width) * Math.max(0, r.height);
+  };
+
+  function findEditor() {
+    const ces = Array.from(document.querySelectorAll('[contenteditable="true"], [contenteditable=""]'))
+      .filter((el) => !(el.closest && el.closest('#' + PANEL_ID)))
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 200 && r.height > 60;
+      })
+      .sort((a, b) => boxArea(b) - boxArea(a));
+    if (ces.length) return { kind: 'ce', el: ces[0] };
+
+    const frames = Array.from(document.querySelectorAll('iframe'));
+    for (let i = 0; i < frames.length; i++) {
+      try {
+        const d = frames[i].contentDocument;
+        const b = d && (d.body || d.documentElement);
+        if (!b) continue;
+        const r = frames[i].getBoundingClientRect();
+        if (r.width < 200 || r.height < 60) continue;
+        if (b.isContentEditable || d.designMode === 'on' || b.getAttribute('contenteditable') === 'true') {
+          return { kind: 'iframe', el: b };
+        }
+      } catch (e) {}
+    }
+
+    const tas = Array.from(document.querySelectorAll('textarea'))
+      .filter((el) => boxArea(el) > 4000)
+      .sort((a, b) => boxArea(b) - boxArea(a));
+    if (tas.length) return { kind: 'ta', el: tas[0] };
+    return null;
+  }
+
+  function editorText(ed) {
+    try {
+      if (ed.kind === 'ta') return String(ed.el.value || '');
+      return String(ed.el.innerText || '');
+    } catch (e) { return ''; }
+  }
+
+  const escapeHtml = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  function writeEditor(ed, text, mode) {
+    const paras = text.split(/\n{2,}/).map((p) => '<p>' + escapeHtml(p).replace(/\n/g, '<br>') + '</p>').join('');
+    try {
+      if (ed.kind === 'ta') {
+        const old = String(ed.el.value || '');
+        ed.el.value = mode === 'append' ? old + '\n\n' + text : text;
+        ed.el.dispatchEvent(new Event('input', { bubbles: true }));
+        ed.el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+
+      const el = ed.el;
+      const doc = el.ownerDocument || document;
+
+      if (ed.kind === 'ce') {
+        el.focus();
+        try {
+          const sel = doc.getSelection();
+          const range = doc.createRange();
+          range.selectNodeContents(el);
+          if (mode === 'append') range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          const ok = doc.execCommand('insertText', false, text);
+          if (ok) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+          }
+        } catch (e) {}
+      }
+
+      const old = String(el.innerHTML || '');
+      el.innerHTML = mode === 'append' ? old + paras : paras;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    } catch (e) { return false; }
+  }
+  async function runWrite() {
+    if (busy) { sys('上一个任务还没结束', '#ffb454'); return; }
+    const c = cfg();
+    if (!c.key) { cfgBox.style.display = 'block'; sys('请先在“设置”里填 API key', '#ffb454'); return; }
+
+    const brief = readBrief();
+    if (!brief || brief.length < 20) {
+      sys('没读到作业要求。请先点开页面上方的「作业详情」，再点「写作」。', '#ffb454');
+      return;
+    }
+    const ed = findEditor();
+    if (!ed) {
+      sys('没找到可写入的编辑框（页面需要有可编辑区域）。', '#ffb454');
+      return;
+    }
+
+    busy = true;
+    sendBtn.disabled = true;
+    doAll.disabled = true;
+    doWrite.disabled = true;
+    try {
+      status.textContent = '写作中…';
+      sys('作业要求 ' + num(brief.length) + ' 字，已发送 · ' + c.model + ' · 思考 ' + c.think);
+      tickStart();
+      const res = await callModel(
+        '作业要求：\n' + brief + '\n\n请直接输出正文，不要任何解释或前后缀。',
+        (d) => { if (d.content) tickSet('写作中', d.contentAll); },
+        WRITE_SYSTEM
+      );
+      tickStop();
+
+      const text = String(res.content || '').trim();
+      if (!text) {
+        warn('模型没有返回正文', ['finish_reason=' + (res.finishReason || '?') + '，思考 ' + num((res.reasoning || '').length) + ' 字']);
+        status.textContent = '写作失败';
+        return;
+      }
+
+      const old = editorText(ed).trim();
+      let mode = 'replace';
+      if (old) {
+        mode = window.confirm('编辑器里已有 ' + num(old.length) + ' 字。\n确定 = 覆盖\n取消 = 追加到末尾') ? 'replace' : 'append';
+      }
+      const ok = writeEditor(ed, text, mode);
+      bubble('ai', text.length > 800 ? text.slice(0, 800) + '\n…（全文 ' + num(text.length) + ' 字，已写入编辑器）' : text);
+      sys('⚠ 以上内容由 AI 生成，提交前请自行核对与修改，风险自负。', '#ffb454');
+      sys(ok ? ('已写入编辑器（' + (mode === 'append' ? '追加' : '覆盖') + '），共 ' + num(text.length) + ' 字')
+             : '写入编辑器失败，请手动复制上面的文字', ok ? '#7fd18b' : '#ff6b6b');
+      status.textContent = ok ? '写作完成（未提交）' : '写入失败';
+
+      const u = res.usage || {};
+      const ci = costOf(c.model, u, new Date());
+      const spent = (Number(GM_getValue(K_SPENT, 0)) || 0) + ci.cost;
+      const cnt = (Number(GM_getValue(K_COUNT, 0)) || 0) + 1;
+      GM_setValue(K_SPENT, spent);
+      GM_setValue(K_COUNT, cnt);
+      sys('本次 ' + yuan(ci.cost) + ' · 入 ' + num(u.prompt_tokens || 0) + ' · 出 ' + num(ci.out)
+        + ' · ' + ((res.ms / 1000).toFixed(1)) + 's · 累计 ' + yuan(spent) + '/' + cnt + ' 次', '#9fb4d8');
+    } catch (err) {
+      sys('出错：' + (err && err.message ? err.message : String(err)), '#ff6b6b');
+      status.textContent = '出错';
+    } finally {
+      tickStop();
+      busy = false;
+      sendBtn.disabled = false;
+      doAll.disabled = false;
+      doWrite.disabled = false;
+    }
+  }
   async function run(instruction) {
     if (busy) { sys('上一个任务还没结束', '#ffb454'); return; }
     const c = cfg();
@@ -1197,6 +1382,10 @@
     const t = '请完成这套作业的全部题目，选择题按 A/B/C/D 作答，填空题给出需要填的词。';
     sys('一键做完这套题');
     run(t);
+  };
+  doWrite.onclick = () => {
+    sys('写作模式：读取作业要求');
+    runWrite();
   };
 
   const bodyWrap = document.createElement('div');
